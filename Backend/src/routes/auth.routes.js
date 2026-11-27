@@ -1,15 +1,24 @@
 const {Router} = require('express');
 const authController = require("../controllers/auth.controller")
 const authMiddleware = require("../middlewares/auth.middleware")
+const { otpRequestLimiter, otpVerificationLimiter } = require("../middlewares/otp-rate-limit.middleware")
 
 const authRouter = Router();
 
 /**
  * @route POST /api/auth/register
- * @description Register a new user
+ * @description Send a registration email code; create the user only after verification
  * @access Public
  */
-authRouter.post("/register", authController.registerUserController)
+authRouter.post("/register", otpRequestLimiter, authController.registerUserController)
+/** @route POST /api/auth/verify-registration Verify email and create the account */
+authRouter.post("/verify-registration", otpVerificationLimiter, authController.verifyRegistrationCodeController)
+/** @route POST /api/auth/resend-verification Resend the registration code */
+authRouter.post("/resend-verification", otpRequestLimiter, authController.resendVerificationCodeController)
+/** @route POST /api/auth/forgot-password Send a password reset code without revealing account existence */
+authRouter.post("/forgot-password", otpRequestLimiter, authController.forgotPasswordController)
+/** @route POST /api/auth/reset-password Verify the reset code and set a new password */
+authRouter.post("/reset-password", otpVerificationLimiter, authController.resetPasswordController)
 
 /**
  * @route POST /api/auth/login

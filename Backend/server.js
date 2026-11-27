@@ -1,6 +1,7 @@
 const dns=require('dns');
+const path = require("path")
 dns.setServers(['8.8.8.8', '1.1.1.1']);
-require("dotenv").config()
+require("dotenv").config({ path: path.resolve(__dirname, ".env") })
 const app = require("./src/app");
 const connectToDB = require("./src/config/database")
 

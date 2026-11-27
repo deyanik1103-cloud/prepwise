@@ -258,6 +258,60 @@
     line-height: 1.5;
 }
 
+.auth-form-note {
+    padding: 10px 12px;
+    border: 1px solid #dce9df;
+    border-radius: 7px;
+    background: #f3f8f4;
+    color: #355d43;
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+.auth-forgot-link {
+    margin: -8px 0;
+    font-size: 10px;
+    text-align: right;
+
+    a {
+        color: #286347;
+        font-weight: 650;
+        text-decoration: none;
+
+        &:hover {
+            text-decoration: underline;
+        }
+    }
+}
+
+.auth-code-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    margin-top: 17px;
+}
+
+.auth-text-button {
+    padding: 3px 6px;
+    border: 0;
+    background: transparent;
+    color: #286347;
+    cursor: pointer;
+    font: inherit;
+    font-size: 10px;
+    font-weight: 650;
+
+    &:hover:not(:disabled) {
+        text-decoration: underline;
+    }
+
+    &:disabled {
+        cursor: wait;
+        opacity: 0.6;
+    }
+}
+
 .auth-switch {
     margin-top: 24px;
     color: #839087;

@@ -77,6 +77,7 @@ export default function Login() {
                                 value={password}
                             />
                         </div>
+                        <p className="auth-forgot-link"><Link to="/forgot-password">Forgot password?</Link></p>
                         {error && <p className="auth-error" role="alert">{error}</p>}
                         <button className="button auth-submit" disabled={loading} type="submit">
                             {loading ? "Signing you in…" : "Sign in"} <span aria-hidden="true">↗</span>

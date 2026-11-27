@@ -1,6 +1,13 @@
 import {useContext, useEffect} from "react";
 import {AuthContext} from "../auth-context.js";
-import {getMe, login, register, logout} from "../services/auth.api";
+import {
+    getMe,
+    login,
+    register,
+    resendVerificationCode,
+    verifyRegistration,
+    logout
+} from "../services/auth.api";
 
 const useAuthContext = () => {
     const context = useContext(AuthContext)
@@ -65,12 +72,32 @@ export const useAuth = () => {
 
     }
 
-    const handleRegister = async ({username, email, password}) => {
+    const requestRegistrationCode = async ({username, email, password}) => {
         setLoading(true)
 
         try {
-            const data = await register({username, email, password})
+            return await register({username, email, password})
+        } finally {
+            setLoading(false)
+        }
+    }
+
+    const handleRegister = async ({email, code}) => {
+        setLoading(true)
+
+        try {
+            const data = await verifyRegistration({email, code})
             setUser(data.user)
+        } finally {
+            setLoading(false)
+        }
+    }
+
+    const handleResendVerificationCode = async ({email}) => {
+        setLoading(true)
+
+        try {
+            return await resendVerificationCode({email})
         } finally {
             setLoading(false)
         }
@@ -87,5 +114,13 @@ export const useAuth = () => {
         }
     }
 
-    return {user, loading, handleRegister, handleLogin, handleLogout}
+    return {
+        user,
+        loading,
+        requestRegistrationCode,
+        handleRegister,
+        handleResendVerificationCode,
+        handleLogin,
+        handleLogout
+    }
 }
