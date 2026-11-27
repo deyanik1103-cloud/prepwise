@@ -1,0 +1,9 @@
+.button {
+    border: none;
+    cursor: pointer;
+    transition: all 0.2s ease;
+
+    &:active:not(:disabled) {
+        transform: translateY(1px);
+    }
+}
