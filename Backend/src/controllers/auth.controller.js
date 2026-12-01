@@ -198,16 +198,25 @@ async function forgotPasswordController(req, res) {
   const genericResponse = {
     message: "If an account exists for that email, a password reset code has been sent."
   };
-  const user = await userModel.findOne({ email });
-  if (!user || user.emailVerified === false) {
+  // Case-insensitive match so accounts saved with capital letters are still found
+  const escaped = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const user = await userModel.findOne({ email: new RegExp(`^${escaped}$`, "i") });
+  if (!user) {
+    console.warn(`[forgot-password] No account found for ${email}. No email sent.`);
+    return res.status(202).json(genericResponse);
+  }
+  if (user.emailVerified === false) {
+    console.warn(`[forgot-password] Account ${email} is not verified. No email sent.`);
     return res.status(202).json(genericResponse);
   }
 
   try {
-    await issueOtpChallenge({ email, purpose: "password-reset" });
+    await issueOtpChallenge({ email: user.email.trim().toLowerCase(), purpose: "password-reset" });
+    console.log(`[forgot-password] Reset code sent to ${email}.`);
     return res.status(202).json(genericResponse);
   } catch (error) {
     if (error instanceof OtpError && error.statusCode === 429) {
+      console.warn(`[forgot-password] Throttled for ${email}: ${error.message}`);
       return res.status(202).json(genericResponse);
     }
     return respondToOtpError(res, error);
