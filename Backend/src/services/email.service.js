@@ -1,63 +1,151 @@
-const nodemailer = require("nodemailer")
+const crypto = require("node:crypto")
+const emailOtpModel = require("../models/emailOtp.model")
+const { sendOtpEmail } = require("./email.service")
 
-class EmailDeliveryError extends Error {
-    constructor(message, code) {
+const REGISTRATION_OTP_TTL_MS = 2 * 60 * 1000
+const PASSWORD_RESET_OTP_TTL_MS = 5 * 60 * 1000
+const OTP_RESEND_COOLDOWN_MS = 60 * 1000
+const OTP_SEND_WINDOW_MS = 60 * 60 * 1000
+const MAX_OTP_SENDS_PER_HOUR = 5
+const MAX_OTP_ATTEMPTS = 5
+
+class OtpError extends Error {
+    constructor(message, statusCode = 400) {
         super(message)
-        this.name = "EmailDeliveryError"
-        this.code = code
+        this.name = "OtpError"
+        this.statusCode = statusCode
     }
 }
 
-let transporter
+function generateOtpCode() {
+    return String(crypto.randomInt(0, 1000000)).padStart(6, "0")
+}
 
-function getTransporter() {
-    const host = process.env.SMTP_HOST
-    const port = Number(process.env.SMTP_PORT)
-    const user = process.env.SMTP_USER
-    const password = process.env.SMTP_PASSWORD
-    const from = process.env.EMAIL_FROM
+function getOtpHash(email, purpose, code, secret = process.env.JWT_SECRET) {
+    if (!secret) {
+        throw new Error("JWT_SECRET must be configured to protect email verification codes.")
+    }
+    const key = crypto.createHmac("sha256", secret).update("prepwise:email-otp:v1").digest()
+    return crypto.createHmac("sha256", key).update(`${purpose}:${email}:${code}`).digest("hex")
+}
 
-    if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || !user || !password || !from) {
-        throw new EmailDeliveryError("Email delivery is not configured.", "EMAIL_NOT_CONFIGURED")
+function isOtpExpired(expiresAt, now = new Date()) {
+    return new Date(expiresAt).getTime() <= now.getTime()
+}
+
+function otpMatches(challenge, code) {
+    const expectedHash = Buffer.from(challenge.codeHash, "hex")
+    const suppliedHash = Buffer.from(getOtpHash(challenge.email, challenge.purpose, code), "hex")
+    return expectedHash.length === suppliedHash.length && crypto.timingSafeEqual(expectedHash, suppliedHash)
+}
+
+async function issueOtpChallenge({ email, purpose, username, passwordHash }) {
+    const now = new Date()
+    const existing = await emailOtpModel.findOne({ email, purpose })
+    if (existing?.lastSentAt && now.getTime() - existing.lastSentAt.getTime() < OTP_RESEND_COOLDOWN_MS) {
+        const seconds = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now.getTime() - existing.lastSentAt.getTime())) / 1000)
+        throw new OtpError(`Please wait ${seconds} seconds before requesting another code.`, 429)
     }
 
-    if (!transporter) {
-        transporter = nodemailer.createTransport({
-            host,
-            port,
-            secure: process.env.SMTP_SECURE === "true",
-            auth: { user, pass: password },
-            connectionTimeout: 10000,
-            greetingTimeout: 10000,
-            socketTimeout: 15000
+    const sendWindowIsActive = existing?.sendWindowStartedAt &&
+        now.getTime() - existing.sendWindowStartedAt.getTime() < OTP_SEND_WINDOW_MS
+    if (sendWindowIsActive && existing.sendCount >= MAX_OTP_SENDS_PER_HOUR) {
+        throw new OtpError("Too many codes have been requested. Please try again later.", 429)
+    }
+
+    const code = generateOtpCode()
+    const expiresInMs = purpose === "registration" ? REGISTRATION_OTP_TTL_MS : PASSWORD_RESET_OTP_TTL_MS
+    const sendCount = sendWindowIsActive ? existing.sendCount + 1 : 1
+    const sendWindowStartedAt = sendWindowIsActive ? existing.sendWindowStartedAt : now
+    const values = {
+        codeHash: getOtpHash(email, purpose, code),
+        expiresAt: new Date(now.getTime() + expiresInMs),
+        purgeAt: new Date(now.getTime() + OTP_SEND_WINDOW_MS),
+        attempts: 0,
+        sendCount,
+        sendWindowStartedAt,
+        lastSentAt: now
+    }
+
+    let challenge
+    if (existing) {
+        Object.assign(existing, values)
+        if (purpose === "registration" && username !== undefined) existing.username = username
+        if (purpose === "registration" && passwordHash !== undefined) existing.passwordHash = passwordHash
+        challenge = await existing.save()
+    } else {
+        challenge = await emailOtpModel.create({
+            email,
+            purpose,
+            username,
+            passwordHash,
+            ...values
         })
     }
 
-    return { transporter, from }
-}
-
-async function sendOtpEmail({ email, code, purpose, expiresInMinutes }) {
-    const { transporter: mailTransporter, from } = getTransporter()
-    const isRegistration = purpose === "registration"
-    const purposeText = isRegistration ? "verify your email" : "reset your password"
-    const subject = isRegistration ? "Your Prepwise verification code" : "Your Prepwise password reset code"
-
+    const expiresInMinutes = expiresInMs / 60000
     try {
-        await mailTransporter.sendMail({
-            from,
-            to: email,
-            subject,
-            text: `Use this code to ${purposeText}: ${code}\n\nIt expires in ${expiresInMinutes} minutes. If you did not request this, you can ignore this email.`,
-            html: `<div style="font-family:Arial,sans-serif;color:#25282d;line-height:1.6"><h2>${subject}</h2><p>Use this code to ${purposeText}:</p><p style="font-size:28px;font-weight:700;letter-spacing:6px">${code}</p><p>This code expires in ${expiresInMinutes} minutes. If you did not request it, you can ignore this email.</p></div>`
-        })
+        await sendOtpEmail({ email, code, purpose, expiresInMinutes })
     } catch (error) {
-        console.error("SMTP delivery failed.", {
-            code: error.code,
-            responseCode: error.responseCode,
-            command: error.command
-        })
-        throw new EmailDeliveryError("The verification email could not be sent.", "EMAIL_SEND_FAILED")
+        // The email never went out, so don't make the user wait out the cooldown
+        challenge.lastSentAt = new Date(0)
+        challenge.sendCount = Math.max(0, challenge.sendCount - 1)
+        await challenge.save().catch(() => {})
+        throw error
     }
+    return challenge
 }
 
-module.exports = { sendOtpEmail, EmailDeliveryError }
+async function verifyOtpChallenge({ email, purpose, code, includePasswordHash = false }) {
+    let query = emailOtpModel.findOne({ email, purpose })
+    if (includePasswordHash) query = query.select("+passwordHash")
+    const challenge = await query
+
+    if (!challenge) {
+        throw new OtpError("The code is invalid or has expired. Request a new code and try again.")
+    }
+    if (isOtpExpired(challenge.expiresAt)) {
+        throw new OtpError("The code has expired. Request a new code and try again.")
+    }
+    if (challenge.attempts >= MAX_OTP_ATTEMPTS) {
+        throw new OtpError("Too many incorrect attempts. Request a new code.", 429)
+    }
+    if (otpMatches(challenge, code)) {
+        let consumeQuery = emailOtpModel.findOneAndDelete({
+            _id: challenge._id,
+            codeHash: challenge.codeHash,
+            attempts: { $lt: MAX_OTP_ATTEMPTS },
+            expiresAt: { $gt: new Date() }
+        })
+        if (includePasswordHash) consumeQuery = consumeQuery.select("+passwordHash")
+        const consumedChallenge = await consumeQuery
+        if (!consumedChallenge) {
+            throw new OtpError("The code is invalid or has expired. Request a new code and try again.")
+        }
+        return consumedChallenge
+    }
+
+    const updatedChallenge = await emailOtpModel.findOneAndUpdate(
+        { _id: challenge._id, attempts: { $lt: MAX_OTP_ATTEMPTS } },
+        { $inc: { attempts: 1 } },
+        { new: true }
+    )
+    if (!updatedChallenge || updatedChallenge.attempts >= MAX_OTP_ATTEMPTS) {
+        throw new OtpError("Too many incorrect attempts. Request a new code.", 429)
+    }
+    throw new OtpError("The code is incorrect. Please try again.")
+}
+
+module.exports = {
+    issueOtpChallenge,
+    verifyOtpChallenge,
+    generateOtpCode,
+    getOtpHash,
+    isOtpExpired,
+    OtpError,
+    REGISTRATION_OTP_TTL_MS,
+    PASSWORD_RESET_OTP_TTL_MS,
+    OTP_RESEND_COOLDOWN_MS,
+    MAX_OTP_SENDS_PER_HOUR,
+    MAX_OTP_ATTEMPTS
+}
