@@ -84,7 +84,15 @@ async function issueOtpChallenge({ email, purpose, username, passwordHash }) {
     }
 
     const expiresInMinutes = expiresInMs / 60000
-    await sendOtpEmail({ email, code, purpose, expiresInMinutes })
+    try {
+        await sendOtpEmail({ email, code, purpose, expiresInMinutes })
+    } catch (error) {
+        // The email never went out, so don't make the user wait out the cooldown
+        challenge.lastSentAt = new Date(0)
+        challenge.sendCount = Math.max(0, challenge.sendCount - 1)
+        await challenge.save().catch(() => {})
+        throw error
+    }
     return challenge
 }
 
